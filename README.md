@@ -191,6 +191,59 @@ claude mcp remove claude-code-explorer
 
 ---
 
+## 🌐 Web API Server
+
+Claude Code can expose its agent backend over HTTP + Server-Sent Events, following
+the same client/server split as opencode's `serve` command. Any client — a web UI,
+desktop app, or another terminal — can drive the exact same agent that powers the
+interactive CLI.
+
+Start the server with the `--serve` flag (it reuses the same agent initialization
+as print/SDK mode):
+
+```bash
+# Bind to localhost on a random port (prints the URL on startup)
+claude --serve
+
+# Pin a host/port (0 = random free port)
+claude --serve --serve-host 127.0.0.1 --serve-port 4096
+
+# Run in bypass-permissions mode for sandboxed use
+claude --serve --permission-mode bypassPermissions
+```
+
+### REST + SSE API
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`  | `/app` | Application metadata (name, transport). |
+| `GET`  | `/session` | List active sessions. |
+| `POST` | `/session/init` | Create a session → `{ session_id }`. |
+| `GET`  | `/session/:id` | Session status. |
+| `POST` | `/session/:id/message` | Send a prompt; streams `SDKMessage` events as SSE. |
+| `POST` | `/session/:id/abort` | Abort the running turn. |
+
+Each event on `/session/:id/message` is an SSE frame whose `event` is the
+`SDKMessage.type` (`system`, `assistant`, `result`, …) and whose `data` is the
+JSON-encoded message. A final `done` event marks the end of the turn.
+
+Example:
+
+```bash
+# 1. Create a session
+SESSION_ID=$(curl -s -X POST http://127.0.0.1:4096/session/init | jq -r .session_id)
+
+# 2. Stream a message
+curl -N -X POST http://127.0.0.1:4096/session/$SESSION_ID/message \
+  -H 'content-type: application/json' \
+  -d '{"prompt":"Explain this codebase in one sentence"}'
+```
+
+The server implementation lives in [`src/server/web-api.ts`](src/server/web-api.ts)
+and is built on [Hono](https://hono.dev) running on Bun.
+
+---
+
 ## Directory Structure
 
 ```

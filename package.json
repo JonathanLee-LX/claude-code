@@ -50,6 +50,7 @@
     "figures": "^6.1.0",
     "fuse.js": "^7.0.0",
     "highlight.js": "^11.11.0",
+    "hono": "^4.6.0",
     "ignore": "^6.0.0",
     "lodash-es": "^4.17.21",
     "marked": "^15.0.0",

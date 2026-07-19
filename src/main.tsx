@@ -800,7 +800,8 @@ export async function main() {
   const hasPrintFlag = cliArgs.includes('-p') || cliArgs.includes('--print');
   const hasInitOnlyFlag = cliArgs.includes('--init-only');
   const hasSdkUrl = cliArgs.some(arg => arg.startsWith('--sdk-url'));
-  const isNonInteractive = hasPrintFlag || hasInitOnlyFlag || hasSdkUrl || !process.stdout.isTTY;
+  const hasServeFlag = cliArgs.includes('--serve');
+  const isNonInteractive = hasPrintFlag || hasInitOnlyFlag || hasSdkUrl || hasServeFlag || !process.stdout.isTTY;
 
   // Stop capturing early input for non-interactive modes
   if (isNonInteractive) {
@@ -997,7 +998,7 @@ async function run(): Promise<CommanderCommand> {
       throw new InvalidArgumentError(`It must be one of: ${allowed.join(', ')}`);
     }
     return value;
-  })).option('--agent <agent>', `Agent for the current session. Overrides the 'agent' setting.`).option('--betas <betas...>', 'Beta headers to include in API requests (API key users only)').option('--fallback-model <model>', 'Enable automatic fallback to specified model when default model is overloaded (only works with --print)').addOption(new Option('--workload <tag>', 'Workload tag for billing-header attribution (cc_workload). Process-scoped; set by SDK daemon callers that spawn subprocesses for cron work. (only works with --print)').hideHelp()).option('--settings <file-or-json>', 'Path to a settings JSON file or a JSON string to load additional settings from').option('--add-dir <directories...>', 'Additional directories to allow tool access to').option('--ide', 'Automatically connect to IDE on startup if exactly one valid IDE is available', () => true).option('--strict-mcp-config', 'Only use MCP servers from --mcp-config, ignoring all other MCP configurations', () => true).option('--session-id <uuid>', 'Use a specific session ID for the conversation (must be a valid UUID)').option('-n, --name <name>', 'Set a display name for this session (shown in /resume and terminal title)').option('--agents <json>', 'JSON object defining custom agents (e.g. \'{"reviewer": {"description": "Reviews code", "prompt": "You are a code reviewer"}}\')').option('--setting-sources <sources>', 'Comma-separated list of setting sources to load (user, project, local).')
+  })).option('--agent <agent>', `Agent for the current session. Overrides the 'agent' setting.`).option('--betas <betas...>', 'Beta headers to include in API requests (API key users only)').option('--fallback-model <model>', 'Enable automatic fallback to specified model when default model is overloaded (only works with --print)').addOption(new Option('--workload <tag>', 'Workload tag for billing-header attribution (cc_workload). Process-scoped; set by SDK daemon callers that spawn subprocesses for cron work. (only works with --print)').hideHelp()).option('--settings <file-or-json>', 'Path to a settings JSON file or a JSON string to load additional settings from').option('--add-dir <directories...>', 'Additional directories to allow tool access to').option('--ide', 'Automatically connect to IDE on startup if exactly one valid IDE is available', () => true).option('--strict-mcp-config', 'Only use MCP servers from --mcp-config, ignoring all other MCP configurations', () => true).option('--session-id <uuid>', 'Use a specific session ID for the conversation (must be a valid UUID)').option('-n, --name <name>', 'Set a display name for this session (shown in /resume and terminal title)').option('--agents <json>', 'JSON object defining custom agents (e.g. \'{"reviewer": {"description": "Reviews code", "prompt": "You are a code reviewer"}}\')').option('--setting-sources <sources>', 'Comma-separated list of setting sources to load (user, project, local).').option('--serve', 'Start the web API server (HTTP + SSE) instead of an interactive or print session. Exposes the agent backend so web/desktop clients can drive the same session.', () => true).option('--serve-host <host>', 'Bind address for --serve (defaults to 127.0.0.1)', String).option('--serve-port <port>', 'Port for --serve (0 = random free port)', (v: string) => Number.parseInt(v, 10))
   // gh-33508: <paths...> (variadic) consumed everything until the next
   // --flag. `claude --plugin-dir /path mcp add --transport http` swallowed
   // `mcp` and `add` as paths, then choked on --transport as an unknown
@@ -2826,6 +2827,36 @@ async function run(): Promise<CommanderCommand> {
         runHeadless
       } = await import('src/cli/print.js');
       profileCheckpoint('after_print_import');
+
+      // Web server mode: expose the same agent backend over HTTP + SSE instead
+      // of streaming to stdout. Reuses the already-constructed headless context
+      // (tools, commands, AppState store, MCP clients) so behavior matches the
+      // -p/SDK path exactly.
+      if (options.serve) {
+        const { serveWeb } = await import('src/server/web-api.js')
+        await serveWeb({
+          cwd: () => getCwd(),
+          commands: commandsHeadless,
+          tools,
+          mcpClients: headlessStore.getState().mcp.clients,
+          agents: agentDefinitions.activeAgents,
+          getAppState: () => headlessStore.getState(),
+          setAppState: headlessStore.setState,
+          permissionMode: toolPermissionContext.mode,
+          verbose,
+          thinkingConfig,
+          maxTurns: options.maxTurns,
+          maxBudgetUsd: options.maxBudgetUsd,
+          systemPrompt,
+          appendSystemPrompt,
+          userSpecifiedModel: effectiveModel,
+          fallbackModel: userSpecifiedFallbackModel,
+          host: options.serveHost,
+          port: options.servePort,
+        })
+        return
+      }
+
       void runHeadless(inputPrompt, () => headlessStore.getState(), headlessStore.setState, commandsHeadless, tools, sdkMcpConfigs, agentDefinitions.activeAgents, {
         continue: options.continue,
         resume: options.resume,
