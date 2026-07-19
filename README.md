@@ -242,6 +242,29 @@ curl -N -X POST http://127.0.0.1:4096/session/$SESSION_ID/message \
 The server implementation lives in [`src/server/web-api.ts`](src/server/web-api.ts)
 and is built on [Hono](https://hono.dev) running on Bun.
 
+### Web UI (TUI-consistent)
+
+The bundled [`web/`](web/) Next.js app is a browser UI that mirrors the terminal
+TUI — same message bubbles, tool-call blocks (Bash / Edit / Read / Grep / …),
+and theme. It connects to the server above instead of calling the API directly,
+so the browser drives the real agent backend.
+
+```bash
+# 1. Start the agent server (terminal A)
+claude --serve --serve-port 4096
+
+# 2. Point the web UI at it and start it (terminal B)
+cd web
+echo "NEXT_PUBLIC_CLAUDE_CODE_SERVER_URL=http://127.0.0.1:4096" > .env.local
+npm install
+npm run dev
+# open http://localhost:3000
+```
+
+The web client lives in [`web/lib/api.ts`](web/lib/api.ts) and maps each streamed
+`SDKMessage` into the same `ContentBlock` model the TUI uses to render tool calls,
+so tool invocations and results appear exactly as they do in the terminal.
+
 ---
 
 ## Directory Structure

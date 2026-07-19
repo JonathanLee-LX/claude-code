@@ -3,7 +3,8 @@
 import { useState, useRef, useCallback } from "react";
 import { Send, Square, Paperclip } from "lucide-react";
 import { useChatStore } from "@/lib/store";
-import { streamChat } from "@/lib/api";
+import { streamClaudeCode, abortSession } from "@/lib/api";
+import type { ContentBlock } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { MAX_MESSAGE_LENGTH } from "@/lib/constants";
 
@@ -34,39 +35,85 @@ export function ChatInput({ conversationId }: ChatInputProps) {
       status: "complete",
     });
 
-    // Add placeholder assistant message
+    // Add placeholder assistant message. Content is built up as a list of
+    // content blocks (text + tool_use + tool_result) to mirror the TUI.
     const assistantId = addMessage(conversationId, {
       role: "assistant",
-      content: "",
+      content: [] as ContentBlock[],
       status: "streaming",
     });
 
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const messages = [
-      ...(conversation?.messages ?? []).map((m) => ({
-        role: m.role,
-        content: m.content,
-      })),
-      { role: "user" as const, content: text },
-    ];
+    // Live text buffer for the current streaming assistant turn.
+    let liveText = "";
+    // Accumulated content blocks for the final assistant message.
+    let blocks: ContentBlock[] = [];
+    // Map of tool_use_id -> index in blocks, so tool_result can attach.
+    const toolIndex = new Map<string, number>();
 
-    let fullText = "";
+    const flushText = (text: string) => {
+      // Replace the trailing text block (or append a new one) with live text.
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === "text") {
+        blocks[blocks.length - 1] = { type: "text", text };
+      } else {
+        blocks = [...blocks, { type: "text", text }];
+      }
+      updateMessage(conversationId, assistantId, {
+        content: [...blocks],
+        status: "streaming",
+      });
+    };
 
     try {
-      for await (const chunk of streamChat(messages, settings.model, controller.signal)) {
-        if (chunk.type === "text" && chunk.content) {
-          fullText += chunk.content;
+      for await (const ev of streamClaudeCode(conversationId, text, controller.signal)) {
+        if (ev.type === "text") {
+          liveText += ev.text;
+          flushText(liveText);
+        } else if (ev.type === "tool_use") {
+          const idx = blocks.length;
+          blocks = [
+            ...blocks,
+            {
+              type: "tool_use",
+              id: ev.id,
+              name: ev.name,
+              input: ev.input ?? {},
+              is_running: true,
+            } as ContentBlock,
+          ];
+          toolIndex.set(ev.id, idx);
+          liveText = "";
           updateMessage(conversationId, assistantId, {
-            content: fullText,
+            content: [...blocks],
             status: "streaming",
           });
-        } else if (chunk.type === "done") {
+        } else if (ev.type === "tool_result") {
+          const idx = toolIndex.get(ev.id);
+          if (idx !== undefined) {
+            const block = blocks[idx] as Extract<ContentBlock, { type: "tool_use" }>;
+            blocks = blocks.map((b, i) =>
+              i === idx
+                ? ({
+                    ...block,
+                    result: ev.result,
+                    is_error: ev.is_error,
+                    is_running: false,
+                  } as unknown as ContentBlock)
+                : b,
+            );
+            updateMessage(conversationId, assistantId, {
+              content: [...blocks],
+              status: "streaming",
+            });
+          }
+        } else if (ev.type === "done") {
           break;
-        } else if (chunk.type === "error") {
+        } else if (ev.type === "error") {
           updateMessage(conversationId, assistantId, {
-            content: chunk.error ?? "An error occurred",
+            content: ev.error ?? "An error occurred",
             status: "error",
           });
           return;
@@ -98,6 +145,7 @@ export function ChatInput({ conversationId }: ChatInputProps) {
 
   const handleStop = () => {
     abortRef.current?.abort();
+    void abortSession(conversationId);
   };
 
   const adjustHeight = () => {

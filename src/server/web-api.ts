@@ -136,6 +136,7 @@ async function* runTurn(
     },
     agents: opts.agents,
     abortController: session.abortController,
+    includePartialMessages: true,
   })
 }
 
